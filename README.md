@@ -1,0 +1,247 @@
+# Payment Gateway
+
+A Spring Boot payment gateway that accepts payment requests from channels, debits the account through a Core Banking API, and forwards successful debits to a Biller Aggregator. Payment transactions are stored in PostgreSQL with JPA and Flyway.
+
+## Architecture
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Channel
+    participant API as Payment Gateway API
+    participant JWT as OAuth2 / Keycloak
+    participant Service as Payment Service
+    participant DB as PostgreSQL
+    participant Core as Core Banking API
+    participant Biller as Biller Aggregator API
+
+    Channel->>API: POST /api/payments + Bearer JWT
+    API->>JWT: Validate signature and issuer
+    JWT-->>API: Token valid
+    API->>Service: Create payment request
+    Service->>Service: Validate request
+    Service->>DB: Save transaction as PENDING
+    Service->>Core: POST /api/corebank/debit
+    alt Core Banking declines or is unavailable
+        Core-->>Service: FAILED / request error
+        Service->>DB: Save FAILED status
+        Service-->>API: FAILED payment response
+    else Core Banking debit succeeds
+        Core-->>Service: SUCCESS + corebankReference
+        Service->>DB: Save corebankReference
+        Service->>Biller: POST /api/biller/pay
+        alt Biller declines or is unavailable
+            Biller-->>Service: FAILED / request error
+            Service->>DB: Save FAILED status and available references
+            Service-->>API: FAILED payment response
+        else Biller succeeds
+            Biller-->>Service: SUCCESS + billerReference
+            Service->>DB: Save SUCCESS status and references
+            Service-->>API: SUCCESS payment response
+        end
+    end
+    API-->>Channel: HTTP 201 + payment result
+
+    Channel->>API: GET /api/payments/{id} + Bearer JWT
+    API->>JWT: Validate signature and issuer
+    JWT-->>API: Token valid
+    API->>Service: Find transaction
+    Service->>DB: Load transaction by UUID
+    DB-->>Service: Transaction status
+    Service-->>API: Transaction result
+    API-->>Channel: HTTP 200 + payment result
+```
+
+### Layers
+
+- `payment/controller`: REST endpoints and HTTP mapping.
+- `payment/service`: payment workflow and downstream orchestration.
+- `payment/repository`: Spring Data JPA persistence.
+- `payment/entity` and `payment/model`: transaction entity and enums.
+- `integration/corebank` and `integration/biller`: OpenFeign clients and downstream DTOs.
+- `security`: stateless OAuth2 Resource Server JWT validation.
+- `common/exception`: consistent API error response handling.
+
+If Core Banking succeeds but the Biller fails, the transaction is marked `FAILED` and both references are retained when available. A debit reversal/refund flow is outside this coding test's implementation.
+
+## Requirements
+
+- Java 21+
+- Docker Desktop with Docker Compose, for PostgreSQL and containerized app runs
+- An OAuth2 / Keycloak provider that issues JWTs
+- Core Banking and Biller API simulators or reachable services for successful payment requests
+
+The repository includes the gateway clients and expected API contracts, but does not include Keycloak or Core Banking/Biller simulator services.
+
+## Configuration
+
+Copy `.env.example` to `.env` if you do not have a local `.env` yet. Keep `.env` private; it is ignored by Git. Use a generated local password instead of the example placeholder.
+
+Key settings:
+
+| Variable | Purpose |
+|---|---|
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT` | PostgreSQL container settings |
+| `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | Connection when running Spring Boot directly on the host |
+| `CORE_BANKING_BASE_URL`, `BILLER_BASE_URL` | Host-run downstream service base URLs |
+| `DOCKER_CORE_BANKING_BASE_URL`, `DOCKER_BILLER_BASE_URL` | Downstream URLs when the gateway runs in Compose; defaults use `host.docker.internal` |
+| `JWT_ISSUER_URI` | Expected `iss` claim from the token provider |
+| `JWT_JWK_SET_URI` | Host-run JWK endpoint used to verify token signatures |
+| `DOCKER_JWT_JWK_SET_URI` | JWK endpoint reachable from the app container; defaults through `host.docker.internal` |
+
+The gateway validates tokens; it does not issue them. Point the JWT variables at a running realm/provider. For container runs, the issuer URI must still match the token's `iss` claim, while the JWK URL must be reachable from inside the app container.
+
+## Run locally
+
+Start PostgreSQL only:
+
+```powershell
+docker compose up -d postgres
+```
+
+Run the gateway from the host. Flyway applies the database migration on startup:
+
+```powershell
+.\mvnw.cmd spring-boot:run
+```
+
+The gateway listens on `http://localhost:8080`.
+
+To build and run both the app and PostgreSQL in Compose:
+
+```powershell
+docker compose up -d --build
+```
+
+The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
+
+Stop containers without deleting database data:
+
+```powershell
+docker compose down
+```
+
+To also delete the local database volume, use `docker compose down -v` (this permanently removes local database data).
+
+## API documentation
+
+- Swagger UI: [http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html)
+- OpenAPI JSON: [http://localhost:8080/v3/api-docs](http://localhost:8080/v3/api-docs)
+
+The Swagger/OpenAPI documentation routes are public so the UI can load its schema. Payment API routes require a Bearer JWT; use **Authorize** in Swagger UI to send one.
+
+## API endpoints
+
+### `POST /api/payments`
+
+Creates and processes a payment synchronously. Returns `201 Created` with the transaction's final `SUCCESS` or `FAILED` status. Duplicate `orderId` values return `409 Conflict`.
+
+```json
+{
+  "orderId": "INV-12345",
+  "channel": "MOBILE_BANKING",
+  "amount": 250000.00,
+  "account": "1234567890",
+  "currency": "IDR",
+  "paymentMethod": "VIRTUAL_ACCOUNT"
+}
+```
+
+`account` is required by the Core Banking debit request, even though it is missing from the sample payment request in the assessment PDF. `currency` is optional and defaults to `IDR`; if supplied, it must contain exactly three uppercase letters. `amount` must be positive and have at most two decimal places.
+
+Example success response:
+
+```json
+{
+  "transactionId": "5b6fce4d-1cf9-4bc5-b125-483262a623b3",
+  "orderId": "INV-12345",
+  "status": "SUCCESS",
+  "corebankReference": "CB123456789",
+  "billerReference": "BILLER987654321"
+}
+```
+
+Failed payment example:
+
+```json
+{
+  "transactionId": "5b6fce4d-1cf9-4bc5-b125-483262a623b3",
+  "orderId": "INV-12345",
+  "status": "FAILED",
+  "message": "Insufficient balance",
+  "corebankReference": "CB123456789"
+}
+```
+
+If either downstream service declines the request or cannot be reached, the response status is `FAILED` and includes a `message` explaining the failure (maximum 255 characters). A downstream-provided failure message is preserved; otherwise the gateway returns a clear fallback message. The message and available references are saved so `GET /api/payments/{id}` returns the same failure details.
+
+### `GET /api/payments/{id}`
+
+Retrieves a transaction by its UUID. Returns `404 Not Found` when no matching transaction exists.
+
+### Authentication and common errors
+
+Send the access token in the standard header:
+
+```text
+Authorization: Bearer <access-token>
+```
+
+Payment endpoints return `401 Unauthorized` when the token is missing or invalid. Validation errors return `400 Bad Request` with field details. Errors use this shape:
+
+```json
+{
+  "timestamp": "2026-12-02T00:00:00Z",
+  "status": 400,
+  "error": "Bad Request",
+  "message": "Request validation failed",
+  "path": "/api/payments",
+  "validationErrors": {
+    "amount": "must be greater than or equal to 0.01"
+  }
+}
+```
+
+## Downstream API contracts
+
+Configure `CORE_BANKING_BASE_URL` to a service implementing:
+
+```text
+POST /api/corebank/debit
+```
+
+Request: `{"account":"1234567890","amount":250000.00}`
+
+Expected success response: `{"corebankReference":"CB123456789","status":"SUCCESS"}`
+
+Expected failure response: `{"status":"FAILED","message":"Insufficient balance"}`. The `message` property is optional; if omitted, the gateway supplies a fallback.
+
+Configure `BILLER_BASE_URL` to a service implementing:
+
+```text
+POST /api/biller/pay
+```
+
+Request: `{"orderId":"INV-12345","amount":250000.00,"paymentMethod":"VA"}`
+
+Expected success response: `{"billerReference":"BILLER987654321","status":"SUCCESS"}`
+
+Expected failure response: `{"status":"FAILED","message":"Biller payment failed"}`. The `message` property is optional; if omitted, the gateway supplies a fallback.
+
+The gateway maps `VIRTUAL_ACCOUNT` to the biller code `VA`. Other payment method values are forwarded unchanged.
+
+## Persistence
+
+Flyway migration `V1__create_payment_transactions.sql` creates the payment transaction table and constraints; `V2__add_payment_failure_reason.sql` adds the persisted failure message. JPA/Hibernate validates the migrated schema at startup; Hibernate does not generate the schema.
+
+## Tests and coverage
+
+Run the full suite and enforce the JaCoCo line and branch coverage gate:
+
+```powershell
+.\mvnw.cmd verify
+```
+
+The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
+
+Kafka event publishing and circuit breaker/retry are optional assessment enhancements and are not implemented yet.
