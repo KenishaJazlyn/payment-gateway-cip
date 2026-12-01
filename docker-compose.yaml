@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: payment-gateway-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-payment_gateway}
+      POSTGRES_USER: ${POSTGRES_USER:-payment_gateway}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payment_gateway_local}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payment_gateway} -d ${POSTGRES_DB:-payment_gateway}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: payment-gateway-app
+    restart: unless-stopped
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-payment_gateway}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-payment_gateway}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-payment_gateway_local}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
