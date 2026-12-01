@@ -27,6 +27,8 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-payment_gateway}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-payment_gateway}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-payment_gateway_local}
+      CORE_BANKING_BASE_URL: ${CORE_BANKING_BASE_URL:-http://host.docker.internal:8081}
+      BILLER_BASE_URL: ${BILLER_BASE_URL:-http://host.docker.internal:8082}
     ports:
       - "8080:8080"
     depends_on:
