@@ -68,6 +68,7 @@ If Core Banking succeeds but the Biller fails, the transaction is marked `FAILED
 
 - Java 21+
 - Docker Desktop with Docker Compose, for PostgreSQL and containerized app runs
+- Apache Kafka runs locally in Docker Compose for the planned payment event integration
 - An OAuth2 / Keycloak provider that issues JWTs
 - Core Banking and Biller API simulators or reachable services for successful payment requests
 
@@ -113,7 +114,7 @@ To build and run both the app and PostgreSQL in Compose:
 docker compose up -d --build
 ```
 
-The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
+Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
 
 Stop containers without deleting database data:
 
@@ -244,4 +245,4 @@ Run the full suite and enforce the JaCoCo line and branch coverage gate:
 
 The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
 
-Kafka event publishing and circuit breaker/retry are optional assessment enhancements and are not implemented yet.
+The local Kafka broker is available in Compose. Publishing payment events and circuit breaker/retry are optional assessment enhancements and are not implemented yet.
