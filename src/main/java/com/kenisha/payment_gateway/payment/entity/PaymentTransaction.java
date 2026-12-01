@@ -98,4 +98,8 @@ public class PaymentTransaction {
         this.corebankReference = corebankReference;
         this.billerReference = billerReference;
     }
+
+    public void recordCorebankReference(String corebankReference) {
+        this.corebankReference = corebankReference;
+    }
 }
