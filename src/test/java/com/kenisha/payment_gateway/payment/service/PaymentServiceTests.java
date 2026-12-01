@@ -60,13 +60,14 @@ class PaymentServiceTests {
     @Test
     void createsSuccessfulPaymentAndMapsVirtualAccountMethod() {
         when(coreBankingClient.debit(any(CoreBankDebitRequest.class)))
-                .thenReturn(new CoreBankDebitResponse("CB-1", "success"));
+                .thenReturn(new CoreBankDebitResponse("CB-1", "success", null));
         when(billerClient.pay(any(BillerPaymentRequest.class)))
-                .thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS"));
+                .thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VIRTUAL_ACCOUNT"));
 
         assertEquals(PaymentStatus.SUCCESS, result.getStatus());
+        assertNull(result.getFailureReason());
         assertEquals("CB-1", result.getCorebankReference());
         assertEquals("BILL-1", result.getBillerReference());
         ArgumentCaptor<CoreBankDebitRequest> debit = ArgumentCaptor.forClass(CoreBankDebitRequest.class);
@@ -88,8 +89,8 @@ class PaymentServiceTests {
 
     @Test
     void passesOtherPaymentMethodsThroughToBiller() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS"));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
 
         service.create(request("CREDIT_CARD"));
 
@@ -100,8 +101,8 @@ class PaymentServiceTests {
 
     @Test
     void preservesAlreadyAbbreviatedVirtualAccountMethod() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS"));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
 
         service.create(request("va"));
 
@@ -113,15 +114,39 @@ class PaymentServiceTests {
     @Test
     void failsAndSkipsBillerWhenCoreBankDeclines() {
         when(coreBankingClient.debit(any()))
-                .thenReturn(new CoreBankDebitResponse("CB-DECLINED", "FAILED"));
+                .thenReturn(new CoreBankDebitResponse("CB-DECLINED", "FAILED", "Insufficient balance"));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("CB-DECLINED", result.getCorebankReference());
+        assertEquals("Insufficient balance", result.getFailureReason());
         assertEquals(2L, org.mockito.Mockito.mockingDetails(repository).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("save")).count());
         verify(billerClient, never()).pay(any());
+    }
+
+    @Test
+    void usesAssessmentDefaultMessageWhenCoreBankDeclinesWithoutMessage() {
+        when(coreBankingClient.debit(any()))
+                .thenReturn(new CoreBankDebitResponse(null, "FAILED", null));
+
+        PaymentTransaction result = service.create(request("VA"));
+
+        assertEquals(PaymentStatus.FAILED, result.getStatus());
+        assertEquals("Insufficient balance", result.getFailureReason());
+    }
+
+    @Test
+    void truncatesLongDownstreamFailureMessageToDatabaseColumnLimit() {
+        String longMessage = "x".repeat(300);
+        when(coreBankingClient.debit(any()))
+                .thenReturn(new CoreBankDebitResponse(null, "FAILED", longMessage));
+
+        PaymentTransaction result = service.create(request("VA"));
+
+        assertEquals(255, result.getFailureReason().length());
+        assertEquals(longMessage.substring(0, 255), result.getFailureReason());
     }
 
     @Test
@@ -131,28 +156,31 @@ class PaymentServiceTests {
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
+        assertEquals("Core Banking did not return a response", result.getFailureReason());
         assertNull(result.getCorebankReference());
         verify(billerClient, never()).pay(any());
     }
 
     @Test
     void failsWhenCoreBankReportsSuccessWithoutReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse(null, "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse(null, "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
+        assertEquals("Core Banking returned SUCCESS without a reference", result.getFailureReason());
         verify(billerClient, never()).pay(any());
     }
 
     @Test
     void failsWhenCoreBankReturnsBlankReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("  ", "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("  ", "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("  ", result.getCorebankReference());
+        assertEquals("Core Banking returned SUCCESS without a reference", result.getFailureReason());
         verify(billerClient, never()).pay(any());
     }
 
@@ -163,24 +191,38 @@ class PaymentServiceTests {
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
+        assertEquals("Core Banking service unavailable", result.getFailureReason());
         verify(billerClient, never()).pay(any());
     }
 
     @Test
     void failsWhenBillerDeclinesAndKeepsBothReferences() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS"));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-DECLINED", "FAILED"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any())).thenReturn(
+                new BillerPaymentResponse("BILL-DECLINED", "FAILED", "Biller rejected payment"));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("CB-1", result.getCorebankReference());
         assertEquals("BILL-DECLINED", result.getBillerReference());
+        assertEquals("Biller rejected payment", result.getFailureReason());
+    }
+
+    @Test
+    void usesDefaultMessageWhenBillerDeclinesWithoutUsefulMessage() {
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse(null, "FAILED", "  "));
+
+        PaymentTransaction result = service.create(request("VA"));
+
+        assertEquals(PaymentStatus.FAILED, result.getStatus());
+        assertEquals("Biller payment failed", result.getFailureReason());
     }
 
     @Test
     void failsWhenBillerReturnsNull() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
         when(billerClient.pay(any())).thenReturn(null);
 
         PaymentTransaction result = service.create(request("VA"));
@@ -188,33 +230,36 @@ class PaymentServiceTests {
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("CB-1", result.getCorebankReference());
         assertNull(result.getBillerReference());
+        assertEquals("Biller did not return a response", result.getFailureReason());
     }
 
     @Test
     void failsWhenBillerReportsSuccessWithoutReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS"));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse(null, "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse(null, "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("CB-1", result.getCorebankReference());
+        assertEquals("Biller returned SUCCESS without a reference", result.getFailureReason());
     }
 
     @Test
     void failsWhenBillerReturnsBlankReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS"));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("", "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("", "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("", result.getBillerReference());
+        assertEquals("Biller returned SUCCESS without a reference", result.getFailureReason());
     }
 
     @Test
     void failsWhenBillerCallThrowsFeignException() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS"));
+        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
         when(billerClient.pay(any())).thenThrow(org.mockito.Mockito.mock(FeignException.class));
 
         PaymentTransaction result = service.create(request("VA"));
@@ -222,6 +267,7 @@ class PaymentServiceTests {
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("CB-1", result.getCorebankReference());
         assertNull(result.getBillerReference());
+        assertEquals("Biller service unavailable", result.getFailureReason());
     }
 
     @Test

@@ -30,6 +30,7 @@ class PaymentTransactionTests {
         assertEquals(PaymentStatus.PENDING, transaction.getStatus());
         assertNull(transaction.getCorebankReference());
         assertNull(transaction.getBillerReference());
+        assertNull(transaction.getFailureReason());
         assertNull(transaction.getCreatedAt());
         assertNull(transaction.getUpdatedAt());
     }
@@ -94,15 +95,17 @@ class PaymentTransactionTests {
         transaction.recordCorebankReference("CB-1");
         assertEquals("CB-1", transaction.getCorebankReference());
 
-        transaction.markFailed("CB-2", "BILL-2");
+        transaction.markFailed("CB-2", "BILL-2", "Insufficient balance");
         assertEquals(PaymentStatus.FAILED, transaction.getStatus());
         assertEquals("CB-2", transaction.getCorebankReference());
         assertEquals("BILL-2", transaction.getBillerReference());
+        assertEquals("Insufficient balance", transaction.getFailureReason());
 
         transaction.markSuccessful("CB-3", "BILL-3");
         assertEquals(PaymentStatus.SUCCESS, transaction.getStatus());
         assertEquals("CB-3", transaction.getCorebankReference());
         assertEquals("BILL-3", transaction.getBillerReference());
+        assertNull(transaction.getFailureReason());
     }
 
     private PaymentTransaction transaction(String currency) {

@@ -98,6 +98,36 @@ class PaymentApiTests {
     }
 
     @Test
+    void includesFailureMessageInPaymentResponse() throws Exception {
+        PaymentTransaction failed = transaction();
+        failed.markFailed("CB-DECLINED", null, "Insufficient balance");
+        when(paymentService.create(any(CreatePaymentRequest.class))).thenReturn(failed);
+
+        mockMvc.perform(post("/api/payments")
+                        .with(jwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validRequest()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("FAILED"))
+                .andExpect(jsonPath("$.message").value("Insufficient balance"))
+                .andExpect(jsonPath("$.corebankReference").value("CB-DECLINED"))
+                .andExpect(jsonPath("$.billerReference").doesNotExist());
+    }
+
+    @Test
+    void returnsPersistedFailureMessageFromStatusLookup() throws Exception {
+        UUID id = UUID.randomUUID();
+        PaymentTransaction failed = transaction();
+        failed.markFailed("CB-DECLINED", null, "Insufficient balance");
+        when(paymentService.getById(id)).thenReturn(failed);
+
+        mockMvc.perform(get("/api/payments/{id}", id).with(jwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED"))
+                .andExpect(jsonPath("$.message").value("Insufficient balance"));
+    }
+
+    @Test
     void returnsStructuredValidationErrorsIncludingMultipleErrorsForOneField() throws Exception {
         String invalidRequest = """
                 {"orderId":"","channel":null,"amount":0.001,"account":"",

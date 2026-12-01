@@ -51,6 +51,19 @@ class PaymentTransactionRepositoryIntegrationTests {
     }
 
     @Test
+    void persistsFailureReasonForLaterStatusLookup() {
+        PaymentTransaction transaction = transaction("INV-FAILED-1");
+        transaction.markFailed("CB-FAILED-1", null, "Insufficient balance");
+
+        PaymentTransaction saved = repository.saveAndFlush(transaction);
+        PaymentTransaction found = repository.findById(saved.getId()).orElseThrow();
+
+        assertEquals(PaymentStatus.FAILED, found.getStatus());
+        assertEquals("Insufficient balance", found.getFailureReason());
+        assertEquals("CB-FAILED-1", found.getCorebankReference());
+    }
+
+    @Test
     void databaseAppliesDefaultCurrencyAndTimestampValues() {
         UUID id = UUID.randomUUID();
         jdbcTemplate.update("""

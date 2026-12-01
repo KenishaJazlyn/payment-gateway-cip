@@ -52,6 +52,9 @@ public class PaymentTransaction {
     @Column(name = "biller_reference", length = 100)
     private String billerReference;
 
+    @Column(name = "failure_reason", length = 255)
+    private String failureReason;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -87,16 +90,18 @@ public class PaymentTransaction {
         updatedAt = Instant.now();
     }
 
-    public void markFailed(String corebankReference, String billerReference) {
+    public void markFailed(String corebankReference, String billerReference, String failureReason) {
         this.status = PaymentStatus.FAILED;
         this.corebankReference = corebankReference;
         this.billerReference = billerReference;
+        this.failureReason = failureReason;
     }
 
     public void markSuccessful(String corebankReference, String billerReference) {
         this.status = PaymentStatus.SUCCESS;
         this.corebankReference = corebankReference;
         this.billerReference = billerReference;
+        this.failureReason = null;
     }
 
     public void recordCorebankReference(String corebankReference) {

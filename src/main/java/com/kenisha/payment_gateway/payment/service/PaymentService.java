@@ -63,12 +63,20 @@ public class PaymentService {
                 saved = repository.save(saved);
             } else {
                 String reference = debitResponse == null ? null : debitResponse.corebankReference();
-                saved.markFailed(reference, null);
+                String reason;
+                if (debitResponse == null) {
+                    reason = "Core Banking did not return a response";
+                } else if ("SUCCESS".equalsIgnoreCase(debitResponse.status())) {
+                    reason = "Core Banking returned SUCCESS without a reference";
+                } else {
+                    reason = messageOrDefault(debitResponse.message(), "Insufficient balance");
+                }
+                saved.markFailed(reference, null, reason);
                 log.info("Core Banking declined debit for payment transaction {}", saved.getId());
                 return repository.save(saved);
             }
         } catch (FeignException exception) {
-            saved.markFailed(null, null);
+            saved.markFailed(null, null, "Core Banking service unavailable");
             log.warn("Core Banking debit call failed for payment transaction {}", saved.getId());
             return repository.save(saved);
         }
@@ -83,11 +91,19 @@ public class PaymentService {
                 saved.markSuccessful(saved.getCorebankReference(), billerResponse.billerReference());
             } else {
                 String reference = billerResponse == null ? null : billerResponse.billerReference();
-                saved.markFailed(saved.getCorebankReference(), reference);
+                String reason;
+                if (billerResponse == null) {
+                    reason = "Biller did not return a response";
+                } else if ("SUCCESS".equalsIgnoreCase(billerResponse.status())) {
+                    reason = "Biller returned SUCCESS without a reference";
+                } else {
+                    reason = messageOrDefault(billerResponse.message(), "Biller payment failed");
+                }
+                saved.markFailed(saved.getCorebankReference(), reference, reason);
                 log.info("Biller declined payment transaction {}", saved.getId());
             }
         } catch (FeignException exception) {
-            saved.markFailed(saved.getCorebankReference(), null);
+            saved.markFailed(saved.getCorebankReference(), null, "Biller service unavailable");
             log.warn("Biller call failed for payment transaction {}", saved.getId());
         }
 
@@ -100,6 +116,13 @@ public class PaymentService {
             return "VA";
         }
         return paymentMethod;
+    }
+
+    private String messageOrDefault(String message, String defaultMessage) {
+        if (message == null || message.isBlank()) {
+            return defaultMessage;
+        }
+        return message.length() > 255 ? message.substring(0, 255) : message;
     }
 
     @Transactional(readOnly = true)
