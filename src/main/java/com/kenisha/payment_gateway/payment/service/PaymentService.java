@@ -2,6 +2,7 @@ package com.kenisha.payment_gateway.payment.service;
 
 import com.kenisha.payment_gateway.payment.dto.CreatePaymentRequest;
 import com.kenisha.payment_gateway.payment.entity.PaymentTransaction;
+import com.kenisha.payment_gateway.payment.event.PaymentResultEventPublisher;
 import com.kenisha.payment_gateway.payment.exception.DuplicateOrderException;
 import com.kenisha.payment_gateway.payment.exception.PaymentNotFoundException;
 import com.kenisha.payment_gateway.payment.repository.PaymentTransactionRepository;
@@ -27,12 +28,14 @@ public class PaymentService {
     private final PaymentTransactionRepository repository;
     private final CoreBankingClient coreBankingClient;
     private final BillerClient billerClient;
+    private final PaymentResultEventPublisher eventPublisher;
 
     public PaymentService(PaymentTransactionRepository repository, CoreBankingClient coreBankingClient,
-                          BillerClient billerClient) {
+                          BillerClient billerClient, PaymentResultEventPublisher eventPublisher) {
         this.repository = repository;
         this.coreBankingClient = coreBankingClient;
         this.billerClient = billerClient;
+        this.eventPublisher = eventPublisher;
     }
 
     public PaymentTransaction create(CreatePaymentRequest request) {
@@ -73,12 +76,12 @@ public class PaymentService {
                 }
                 saved.markFailed(reference, null, reason);
                 log.info("Core Banking declined debit for payment transaction {}", saved.getId());
-                return repository.save(saved);
+                return saveAndPublish(saved);
             }
         } catch (FeignException exception) {
             saved.markFailed(null, null, "Core Banking service unavailable");
             log.warn("Core Banking debit call failed for payment transaction {}", saved.getId());
-            return repository.save(saved);
+            return saveAndPublish(saved);
         }
 
         try {
@@ -108,7 +111,13 @@ public class PaymentService {
         }
 
         // Repository saves run in their own transactions; remote calls stay outside DB transactions.
-        return repository.save(saved);
+        return saveAndPublish(saved);
+    }
+
+    private PaymentTransaction saveAndPublish(PaymentTransaction transaction) {
+        PaymentTransaction saved = repository.save(transaction);
+        eventPublisher.publish(saved);
+        return saved;
     }
 
     private String toBillerPaymentMethod(String paymentMethod) {

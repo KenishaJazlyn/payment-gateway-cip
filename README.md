@@ -14,6 +14,7 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Core as Core Banking API
     participant Biller as Biller Aggregator API
+    participant Kafka as Kafka payment-results topic
 
     Channel->>API: POST /api/payments + Bearer JWT
     API->>JWT: Validate signature and issuer
@@ -25,6 +26,7 @@ sequenceDiagram
     alt Core Banking declines or is unavailable
         Core-->>Service: FAILED / request error
         Service->>DB: Save FAILED status
+        Service-->>Kafka: Publish PaymentFinalized (async)
         Service-->>API: FAILED payment response
     else Core Banking debit succeeds
         Core-->>Service: SUCCESS + corebankReference
@@ -33,10 +35,12 @@ sequenceDiagram
         alt Biller declines or is unavailable
             Biller-->>Service: FAILED / request error
             Service->>DB: Save FAILED status and available references
+            Service-->>Kafka: Publish PaymentFinalized (async)
             Service-->>API: FAILED payment response
         else Biller succeeds
             Biller-->>Service: SUCCESS + billerReference
             Service->>DB: Save SUCCESS status and references
+            Service-->>Kafka: Publish PaymentFinalized (async)
             Service-->>API: SUCCESS payment response
         end
     end
@@ -68,7 +72,7 @@ If Core Banking succeeds but the Biller fails, the transaction is marked `FAILED
 
 - Java 21+
 - Docker Desktop with Docker Compose, for PostgreSQL and containerized app runs
-- Apache Kafka runs locally in Docker Compose for the planned payment event integration
+- Apache Kafka runs locally in Docker Compose for payment result events
 - An OAuth2 / Keycloak provider that issues JWTs
 - Core Banking and Biller API simulators or reachable services for successful payment requests
 
@@ -116,7 +120,7 @@ To build and run both the app and PostgreSQL in Compose:
 docker compose up -d --build
 ```
 
-Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. Spring Boot has a Kafka producer configured with JSON values and waits for the broker health check in Compose. The versioned `PaymentFinalized` event contract and topic setting are defined; publishing is not connected yet. The event contains payment result details and references, but excludes account data. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
+Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. After saving a terminal payment result, Spring Boot asynchronously publishes a versioned `PaymentFinalized` event to the configured topic. The event contains payment result details and references, but excludes account data. Publishing is best-effort: Kafka errors are logged and do not change the payment result, but events can be lost if Kafka is unavailable or the app stops before delivery; a transactional outbox is not implemented. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
 
 Stop containers without deleting database data:
 
@@ -247,4 +251,4 @@ Run the full suite and enforce the JaCoCo line and branch coverage gate:
 
 The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
 
-The local Kafka broker is available in Compose. Publishing payment events and circuit breaker/retry are optional assessment enhancements and are not implemented yet.
+Payment result events are published to Kafka. Circuit breaker/retry are optional assessment enhancements and are not implemented yet.

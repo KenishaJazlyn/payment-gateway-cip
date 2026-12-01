@@ -20,7 +20,7 @@ public record PaymentResultEvent(
         String corebankReference,
         String billerReference,
         String message,
-        Instant occurredAt
+        String occurredAt
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
     public static final String EVENT_TYPE = "PaymentFinalized";
@@ -42,7 +42,7 @@ public record PaymentResultEvent(
                 transaction.getCorebankReference(),
                 transaction.getBillerReference(),
                 transaction.getFailureReason(),
-                Instant.now()
+                Instant.now().toString()
         );
     }
 }

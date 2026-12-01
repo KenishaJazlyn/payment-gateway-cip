@@ -8,6 +8,7 @@ import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitRequest
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitResponse;
 import com.kenisha.payment_gateway.payment.dto.CreatePaymentRequest;
 import com.kenisha.payment_gateway.payment.entity.PaymentTransaction;
+import com.kenisha.payment_gateway.payment.event.PaymentResultEventPublisher;
 import com.kenisha.payment_gateway.payment.exception.DuplicateOrderException;
 import com.kenisha.payment_gateway.payment.exception.PaymentNotFoundException;
 import com.kenisha.payment_gateway.payment.model.PaymentChannel;
@@ -48,11 +49,14 @@ class PaymentServiceTests {
     @Mock
     private BillerClient billerClient;
 
+    @Mock
+    private PaymentResultEventPublisher eventPublisher;
+
     private PaymentService service;
 
     @BeforeEach
     void setUp() {
-        service = new PaymentService(repository, coreBankingClient, billerClient);
+        service = new PaymentService(repository, coreBankingClient, billerClient, eventPublisher);
         lenient().when(repository.save(any(PaymentTransaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
     }
@@ -70,6 +74,7 @@ class PaymentServiceTests {
         assertNull(result.getFailureReason());
         assertEquals("CB-1", result.getCorebankReference());
         assertEquals("BILL-1", result.getBillerReference());
+        verify(eventPublisher).publish(result);
         ArgumentCaptor<CoreBankDebitRequest> debit = ArgumentCaptor.forClass(CoreBankDebitRequest.class);
         ArgumentCaptor<BillerPaymentRequest> biller = ArgumentCaptor.forClass(BillerPaymentRequest.class);
         verify(coreBankingClient).debit(debit.capture());
@@ -121,6 +126,7 @@ class PaymentServiceTests {
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("CB-DECLINED", result.getCorebankReference());
         assertEquals("Insufficient balance", result.getFailureReason());
+        verify(eventPublisher).publish(result);
         assertEquals(2L, org.mockito.Mockito.mockingDetails(repository).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("save")).count());
         verify(billerClient, never()).pay(any());
@@ -279,6 +285,7 @@ class PaymentServiceTests {
         verify(repository, never()).save(any());
         verify(coreBankingClient, never()).debit(any());
         verify(billerClient, never()).pay(any());
+        verify(eventPublisher, never()).publish(any());
     }
 
     @Test
