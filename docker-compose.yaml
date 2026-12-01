@@ -62,6 +62,7 @@ services:
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${JWT_ISSUER_URI:-http://localhost:8180/realms/payment-gateway}
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: ${DOCKER_JWT_JWK_SET_URI:-http://host.docker.internal:8180/realms/payment-gateway/protocol/openid-connect/certs}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      PAYMENT_KAFKA_PAYMENT_RESULT_TOPIC: ${PAYMENT_KAFKA_PAYMENT_RESULT_TOPIC:-payment-results}
     ports:
       - "8080:8080"
     depends_on:

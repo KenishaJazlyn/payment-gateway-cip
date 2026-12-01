@@ -87,6 +87,7 @@ Key settings:
 | `CORE_BANKING_BASE_URL`, `BILLER_BASE_URL` | Host-run downstream service base URLs |
 | `DOCKER_CORE_BANKING_BASE_URL`, `DOCKER_BILLER_BASE_URL` | Downstream URLs when the gateway runs in Compose; defaults use `host.docker.internal` |
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka address; defaults to `localhost:29092` on the host and Compose sets `kafka:9092` |
+| `PAYMENT_KAFKA_PAYMENT_RESULT_TOPIC` | Topic for terminal payment result events; defaults to `payment-results` |
 | `JWT_ISSUER_URI` | Expected `iss` claim from the token provider |
 | `JWT_JWK_SET_URI` | Host-run JWK endpoint used to verify token signatures |
 | `DOCKER_JWT_JWK_SET_URI` | JWK endpoint reachable from the app container; defaults through `host.docker.internal` |
@@ -115,7 +116,7 @@ To build and run both the app and PostgreSQL in Compose:
 docker compose up -d --build
 ```
 
-Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. Spring Boot has a Kafka producer configured with JSON values and waits for the broker health check in Compose. Payment event publishing is not connected yet. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
+Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. Spring Boot has a Kafka producer configured with JSON values and waits for the broker health check in Compose. The versioned `PaymentFinalized` event contract and topic setting are defined; publishing is not connected yet. The event contains payment result details and references, but excludes account data. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
 
 Stop containers without deleting database data:
 
