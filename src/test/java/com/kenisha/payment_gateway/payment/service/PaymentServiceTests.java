@@ -126,7 +126,7 @@ class PaymentServiceTests {
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("CB-DECLINED", result.getCorebankReference());
         assertEquals("Insufficient balance", result.getFailureReason());
-        verify(eventPublisher).publish(result);
+        verify(eventPublisher, never()).publish(any());
         assertEquals(2L, org.mockito.Mockito.mockingDetails(repository).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("save")).count());
         verify(billerClient, never()).pay(any());

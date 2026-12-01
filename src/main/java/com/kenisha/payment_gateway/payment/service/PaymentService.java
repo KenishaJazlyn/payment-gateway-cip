@@ -5,6 +5,7 @@ import com.kenisha.payment_gateway.payment.entity.PaymentTransaction;
 import com.kenisha.payment_gateway.payment.event.PaymentResultEventPublisher;
 import com.kenisha.payment_gateway.payment.exception.DuplicateOrderException;
 import com.kenisha.payment_gateway.payment.exception.PaymentNotFoundException;
+import com.kenisha.payment_gateway.payment.model.PaymentStatus;
 import com.kenisha.payment_gateway.payment.repository.PaymentTransactionRepository;
 import com.kenisha.payment_gateway.integration.corebank.client.CoreBankingClient;
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitRequest;
@@ -116,7 +117,9 @@ public class PaymentService {
 
     private PaymentTransaction saveAndPublish(PaymentTransaction transaction) {
         PaymentTransaction saved = repository.save(transaction);
-        eventPublisher.publish(saved);
+        if (saved.getStatus() == PaymentStatus.SUCCESS) {
+            eventPublisher.publish(saved);
+        }
         return saved;
     }
 

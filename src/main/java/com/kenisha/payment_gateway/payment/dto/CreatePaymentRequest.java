@@ -21,7 +21,7 @@ public record CreatePaymentRequest(
         @NotNull @DecimalMin("0.01") @Digits(integer = 17, fraction = 2) BigDecimal amount,
         @Schema(description = "Account to debit; required by the Core Banking API", example = "1234567890", maxLength = 64)
         @NotBlank @Size(max = 64) String account,
-        @Schema(description = "Three-letter uppercase ISO currency code; defaults to IDR", example = "IDR", defaultValue = "IDR", pattern = "[A-Z]{3}")
+        @Schema(description = "Three-letter uppercase currency code; defaults to IDR", example = "IDR", defaultValue = "IDR", pattern = "[A-Z]{3}")
         @Pattern(regexp = "[A-Z]{3}") String currency,
         @Schema(description = "Payment method used for the biller request", example = "VIRTUAL_ACCOUNT", maxLength = 64)
         @NotBlank @Size(max = 64) String paymentMethod

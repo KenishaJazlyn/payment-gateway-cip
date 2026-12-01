@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
-/** Public event contract emitted after a payment reaches a terminal state. */
+/** Public event contract emitted when a payment succeeds. */
 public record PaymentResultEvent(
         int schemaVersion,
         String eventType,
@@ -19,15 +19,14 @@ public record PaymentResultEvent(
         PaymentStatus status,
         String corebankReference,
         String billerReference,
-        String message,
         String occurredAt
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
-    public static final String EVENT_TYPE = "PaymentFinalized";
+    public static final String EVENT_TYPE = "transaction.success";
 
     public static PaymentResultEvent from(PaymentTransaction transaction) {
-        if (transaction.getStatus() == PaymentStatus.PENDING) {
-            throw new IllegalArgumentException("A payment result event requires a final payment status");
+        if (transaction.getStatus() != PaymentStatus.SUCCESS) {
+            throw new IllegalArgumentException("A transaction.success event requires a successful payment");
         }
 
         return new PaymentResultEvent(
@@ -41,7 +40,6 @@ public record PaymentResultEvent(
                 transaction.getStatus(),
                 transaction.getCorebankReference(),
                 transaction.getBillerReference(),
-                transaction.getFailureReason(),
                 Instant.now().toString()
         );
     }

@@ -31,22 +31,17 @@ class PaymentResultEventTests {
         assertEquals("SUCCESS", event.status().name());
         assertEquals("CORE-1", event.corebankReference());
         assertEquals("BILLER-1", event.billerReference());
-        assertEquals(null, event.message());
         assertNotNull(event.occurredAt());
     }
 
     @Test
-    void mapsFailedPaymentMessageToEvent() {
+    void rejectsFailedPayment() {
         PaymentTransaction transaction = new PaymentTransaction(
                 "ORDER-2", PaymentChannel.ATM, new BigDecimal("25.50"),
                 "sensitive-account", null, "VA");
         transaction.markFailed("CORE-2", null, "Insufficient balance");
 
-        PaymentResultEvent event = PaymentResultEvent.from(transaction);
-
-        assertEquals("FAILED", event.status().name());
-        assertEquals("Insufficient balance", event.message());
-        assertEquals("IDR", event.currency());
+        assertThrows(IllegalArgumentException.class, () -> PaymentResultEvent.from(transaction));
     }
 
     @Test

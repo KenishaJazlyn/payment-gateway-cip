@@ -26,7 +26,6 @@ sequenceDiagram
     alt Core Banking declines or is unavailable
         Core-->>Service: FAILED / request error
         Service->>DB: Save FAILED status
-        Service-->>Kafka: Publish PaymentFinalized (async)
         Service-->>API: FAILED payment response
     else Core Banking debit succeeds
         Core-->>Service: SUCCESS + corebankReference
@@ -35,12 +34,11 @@ sequenceDiagram
         alt Biller declines or is unavailable
             Biller-->>Service: FAILED / request error
             Service->>DB: Save FAILED status and available references
-            Service-->>Kafka: Publish PaymentFinalized (async)
             Service-->>API: FAILED payment response
         else Biller succeeds
             Biller-->>Service: SUCCESS + billerReference
             Service->>DB: Save SUCCESS status and references
-            Service-->>Kafka: Publish PaymentFinalized (async)
+            Service-->>Kafka: Publish transaction.success (async)
             Service-->>API: SUCCESS payment response
         end
     end
@@ -120,7 +118,7 @@ To build and run both the app and PostgreSQL in Compose:
 docker compose up -d --build
 ```
 
-Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. After saving a terminal payment result, Spring Boot asynchronously publishes a versioned `PaymentFinalized` event to the configured topic. The event contains payment result details and references, but excludes account data. Publishing is best-effort: Kafka errors are logged and do not change the payment result, but events can be lost if Kafka is unavailable or the app stops before delivery; a transactional outbox is not implemented. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
+Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. After saving a successful payment, Spring Boot asynchronously publishes a versioned `transaction.success` event to the configured topic. Failed payments do not emit this event. The event contains payment result details and references, but excludes account data. Publishing is best-effort: Kafka errors are logged and do not change the payment result, but events can be lost if Kafka is unavailable or the app stops before delivery; a transactional outbox is not implemented. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
 
 Stop containers without deleting database data:
 
@@ -249,6 +247,6 @@ Run the full suite and enforce the JaCoCo line and branch coverage gate:
 .\mvnw.cmd verify
 ```
 
-The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
+The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The Kafka integration test exercises the authenticated payment API with H2, mocked Core Banking/Biller clients, and an embedded Kafka broker; it verifies only successful payments publish an event. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
 
-Payment result events are published to Kafka. Circuit breaker/retry are optional assessment enhancements and are not implemented yet.
+Successful payment events are published to Kafka. Circuit breaker/retry are optional assessment enhancements and are not implemented yet.
