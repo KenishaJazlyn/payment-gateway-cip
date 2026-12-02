@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -84,10 +85,10 @@ class PaymentResultEventKafkaIntegrationTests {
                 .createConsumer()) {
             embeddedKafka.consumeFromAnEmbeddedTopic(consumer, TOPIC);
 
-            when(coreBankingClient.debit(any()))
+            when(coreBankingClient.debit(any(), anyString()))
                     .thenReturn(new CoreBankDebitResponse("CB-SUCCESS", "SUCCESS", null))
                     .thenReturn(new CoreBankDebitResponse("CB-FAILED", "FAILED", "Insufficient balance"));
-            when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-SUCCESS", "SUCCESS", null));
+            when(billerClient.pay(any(), anyString())).thenReturn(new BillerPaymentResponse("BILL-SUCCESS", "SUCCESS", null));
 
             String successId = createPayment("ORDER-KAFKA-SUCCESS", "SUCCESS", null);
             String failureId = createPayment("ORDER-KAFKA-FAILED", "FAILED", "Insufficient balance");

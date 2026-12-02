@@ -1,6 +1,7 @@
 package com.kenisha.payment_gateway.payment.service;
 
 import com.kenisha.payment_gateway.payment.dto.CreatePaymentRequest;
+import com.kenisha.payment_gateway.integration.DownstreamCallExecutor;
 import com.kenisha.payment_gateway.payment.entity.PaymentTransaction;
 import com.kenisha.payment_gateway.payment.event.PaymentResultEventPublisher;
 import com.kenisha.payment_gateway.payment.exception.DuplicateOrderException;
@@ -14,6 +15,7 @@ import com.kenisha.payment_gateway.integration.biller.client.BillerClient;
 import com.kenisha.payment_gateway.integration.biller.dto.BillerPaymentRequest;
 import com.kenisha.payment_gateway.integration.biller.dto.BillerPaymentResponse;
 import feign.FeignException;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -27,13 +29,16 @@ public class PaymentService {
     private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
 
     private final PaymentTransactionRepository repository;
+    private final DownstreamCallExecutor downstreamCallExecutor;
     private final CoreBankingClient coreBankingClient;
     private final BillerClient billerClient;
     private final PaymentResultEventPublisher eventPublisher;
 
-    public PaymentService(PaymentTransactionRepository repository, CoreBankingClient coreBankingClient,
+    public PaymentService(PaymentTransactionRepository repository, DownstreamCallExecutor downstreamCallExecutor,
+                          CoreBankingClient coreBankingClient,
                           BillerClient billerClient, PaymentResultEventPublisher eventPublisher) {
         this.repository = repository;
+        this.downstreamCallExecutor = downstreamCallExecutor;
         this.coreBankingClient = coreBankingClient;
         this.billerClient = billerClient;
         this.eventPublisher = eventPublisher;
@@ -56,8 +61,10 @@ public class PaymentService {
         PaymentTransaction saved = repository.save(transaction);
 
         try {
-            CoreBankDebitResponse debitResponse = coreBankingClient.debit(
-                    new CoreBankDebitRequest(saved.getAccount(), saved.getAmount()));
+            CoreBankDebitRequest debitRequest = new CoreBankDebitRequest(saved.getAccount(), saved.getAmount());
+            String idempotencyKey = saved.getId().toString();
+            CoreBankDebitResponse debitResponse = downstreamCallExecutor.execute("core-banking", () ->
+                    coreBankingClient.debit(debitRequest, idempotencyKey));
 
             if (debitResponse != null && "SUCCESS".equalsIgnoreCase(debitResponse.status())
                     && debitResponse.corebankReference() != null
@@ -79,15 +86,18 @@ public class PaymentService {
                 log.info("Core Banking declined debit for payment transaction {}", saved.getId());
                 return saveAndPublish(saved);
             }
-        } catch (FeignException exception) {
+        } catch (FeignException | CallNotPermittedException exception) {
             saved.markFailed(null, null, "Core Banking service unavailable");
             log.warn("Core Banking debit call failed for payment transaction {}", saved.getId());
             return saveAndPublish(saved);
         }
 
         try {
-            BillerPaymentResponse billerResponse = billerClient.pay(new BillerPaymentRequest(
-                    saved.getOrderId(), saved.getAmount(), toBillerPaymentMethod(saved.getPaymentMethod())));
+            BillerPaymentRequest billerRequest = new BillerPaymentRequest(saved.getOrderId(), saved.getAmount(),
+                    toBillerPaymentMethod(saved.getPaymentMethod()));
+            String idempotencyKey = saved.getId().toString();
+            BillerPaymentResponse billerResponse = downstreamCallExecutor.execute("biller", () ->
+                    billerClient.pay(billerRequest, idempotencyKey));
 
             if (billerResponse != null && "SUCCESS".equalsIgnoreCase(billerResponse.status())
                     && billerResponse.billerReference() != null
@@ -106,7 +116,7 @@ public class PaymentService {
                 saved.markFailed(saved.getCorebankReference(), reference, reason);
                 log.info("Biller declined payment transaction {}", saved.getId());
             }
-        } catch (FeignException exception) {
+        } catch (FeignException | CallNotPermittedException exception) {
             saved.markFailed(saved.getCorebankReference(), null, "Biller service unavailable");
             log.warn("Biller call failed for payment transaction {}", saved.getId());
         }

@@ -7,6 +7,7 @@ import com.kenisha.payment_gateway.integration.corebank.client.CoreBankingClient
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitRequest;
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitResponse;
 import com.kenisha.payment_gateway.payment.dto.CreatePaymentRequest;
+import com.kenisha.payment_gateway.integration.DownstreamCallExecutor;
 import com.kenisha.payment_gateway.payment.entity.PaymentTransaction;
 import com.kenisha.payment_gateway.payment.event.PaymentResultEventPublisher;
 import com.kenisha.payment_gateway.payment.exception.DuplicateOrderException;
@@ -26,11 +27,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -42,6 +45,9 @@ class PaymentServiceTests {
 
     @Mock
     private PaymentTransactionRepository repository;
+
+    @Mock
+    private DownstreamCallExecutor downstreamCallExecutor;
 
     @Mock
     private CoreBankingClient coreBankingClient;
@@ -56,16 +62,18 @@ class PaymentServiceTests {
 
     @BeforeEach
     void setUp() {
-        service = new PaymentService(repository, coreBankingClient, billerClient, eventPublisher);
+        service = new PaymentService(repository, downstreamCallExecutor, coreBankingClient, billerClient, eventPublisher);
+        lenient().when(downstreamCallExecutor.execute(anyString(), any()))
+                .thenAnswer(invocation -> ((Supplier<?>) invocation.getArgument(1)).get());
         lenient().when(repository.save(any(PaymentTransaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
     }
 
     @Test
     void createsSuccessfulPaymentAndMapsVirtualAccountMethod() {
-        when(coreBankingClient.debit(any(CoreBankDebitRequest.class)))
+        when(coreBankingClient.debit(any(CoreBankDebitRequest.class), anyString()))
                 .thenReturn(new CoreBankDebitResponse("CB-1", "success", null));
-        when(billerClient.pay(any(BillerPaymentRequest.class)))
+        when(billerClient.pay(any(BillerPaymentRequest.class), anyString()))
                 .thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VIRTUAL_ACCOUNT"));
@@ -77,48 +85,52 @@ class PaymentServiceTests {
         verify(eventPublisher).publish(result);
         ArgumentCaptor<CoreBankDebitRequest> debit = ArgumentCaptor.forClass(CoreBankDebitRequest.class);
         ArgumentCaptor<BillerPaymentRequest> biller = ArgumentCaptor.forClass(BillerPaymentRequest.class);
-        verify(coreBankingClient).debit(debit.capture());
-        verify(billerClient).pay(biller.capture());
+        ArgumentCaptor<String> coreBankIdempotencyKey = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> billerIdempotencyKey = ArgumentCaptor.forClass(String.class);
+        verify(coreBankingClient).debit(debit.capture(), coreBankIdempotencyKey.capture());
+        verify(billerClient).pay(biller.capture(), billerIdempotencyKey.capture());
         assertEquals("1234567890", debit.getValue().account());
         assertEquals(new BigDecimal("250000.00"), debit.getValue().amount());
         assertEquals("INV-12345", biller.getValue().orderId());
         assertEquals(new BigDecimal("250000.00"), biller.getValue().amount());
         assertEquals("VA", biller.getValue().paymentMethod());
+        assertEquals(result.getId().toString(), coreBankIdempotencyKey.getValue());
+        assertEquals(result.getId().toString(), billerIdempotencyKey.getValue());
         InOrder order = inOrder(repository, coreBankingClient, billerClient);
         order.verify(repository).save(any(PaymentTransaction.class));
-        order.verify(coreBankingClient).debit(any(CoreBankDebitRequest.class));
+        order.verify(coreBankingClient).debit(any(CoreBankDebitRequest.class), anyString());
         order.verify(repository).save(any(PaymentTransaction.class));
-        order.verify(billerClient).pay(any(BillerPaymentRequest.class));
+        order.verify(billerClient).pay(any(BillerPaymentRequest.class), anyString());
         order.verify(repository).save(any(PaymentTransaction.class));
     }
 
     @Test
     void passesOtherPaymentMethodsThroughToBiller() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
 
         service.create(request("CREDIT_CARD"));
 
         ArgumentCaptor<BillerPaymentRequest> biller = ArgumentCaptor.forClass(BillerPaymentRequest.class);
-        verify(billerClient).pay(biller.capture());
+        verify(billerClient).pay(biller.capture(), anyString());
         assertEquals("CREDIT_CARD", biller.getValue().paymentMethod());
     }
 
     @Test
     void preservesAlreadyAbbreviatedVirtualAccountMethod() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenReturn(new BillerPaymentResponse("BILL-1", "SUCCESS", null));
 
         service.create(request("va"));
 
         ArgumentCaptor<BillerPaymentRequest> biller = ArgumentCaptor.forClass(BillerPaymentRequest.class);
-        verify(billerClient).pay(biller.capture());
+        verify(billerClient).pay(biller.capture(), anyString());
         assertEquals("VA", biller.getValue().paymentMethod());
     }
 
     @Test
     void failsAndSkipsBillerWhenCoreBankDeclines() {
-        when(coreBankingClient.debit(any()))
+        when(coreBankingClient.debit(any(), anyString()))
                 .thenReturn(new CoreBankDebitResponse("CB-DECLINED", "FAILED", "Insufficient balance"));
 
         PaymentTransaction result = service.create(request("VA"));
@@ -129,12 +141,12 @@ class PaymentServiceTests {
         verify(eventPublisher, never()).publish(any());
         assertEquals(2L, org.mockito.Mockito.mockingDetails(repository).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("save")).count());
-        verify(billerClient, never()).pay(any());
+        verify(billerClient, never()).pay(any(), anyString());
     }
 
     @Test
     void usesAssessmentDefaultMessageWhenCoreBankDeclinesWithoutMessage() {
-        when(coreBankingClient.debit(any()))
+        when(coreBankingClient.debit(any(), anyString()))
                 .thenReturn(new CoreBankDebitResponse(null, "FAILED", null));
 
         PaymentTransaction result = service.create(request("VA"));
@@ -146,7 +158,7 @@ class PaymentServiceTests {
     @Test
     void truncatesLongDownstreamFailureMessageToDatabaseColumnLimit() {
         String longMessage = "x".repeat(300);
-        when(coreBankingClient.debit(any()))
+        when(coreBankingClient.debit(any(), anyString()))
                 .thenReturn(new CoreBankDebitResponse(null, "FAILED", longMessage));
 
         PaymentTransaction result = service.create(request("VA"));
@@ -157,54 +169,54 @@ class PaymentServiceTests {
 
     @Test
     void failsWhenCoreBankReturnsNull() {
-        when(coreBankingClient.debit(any())).thenReturn(null);
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(null);
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("Core Banking did not return a response", result.getFailureReason());
         assertNull(result.getCorebankReference());
-        verify(billerClient, never()).pay(any());
+        verify(billerClient, never()).pay(any(), anyString());
     }
 
     @Test
     void failsWhenCoreBankReportsSuccessWithoutReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse(null, "SUCCESS", null));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse(null, "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("Core Banking returned SUCCESS without a reference", result.getFailureReason());
-        verify(billerClient, never()).pay(any());
+        verify(billerClient, never()).pay(any(), anyString());
     }
 
     @Test
     void failsWhenCoreBankReturnsBlankReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("  ", "SUCCESS", null));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("  ", "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("  ", result.getCorebankReference());
         assertEquals("Core Banking returned SUCCESS without a reference", result.getFailureReason());
-        verify(billerClient, never()).pay(any());
+        verify(billerClient, never()).pay(any(), anyString());
     }
 
     @Test
     void failsWhenCoreBankCallThrowsFeignException() {
-        when(coreBankingClient.debit(any())).thenThrow(org.mockito.Mockito.mock(FeignException.class));
+        when(coreBankingClient.debit(any(), anyString())).thenThrow(org.mockito.Mockito.mock(FeignException.class));
 
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("Core Banking service unavailable", result.getFailureReason());
-        verify(billerClient, never()).pay(any());
+        verify(billerClient, never()).pay(any(), anyString());
     }
 
     @Test
     void failsWhenBillerDeclinesAndKeepsBothReferences() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenReturn(
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenReturn(
                 new BillerPaymentResponse("BILL-DECLINED", "FAILED", "Biller rejected payment"));
 
         PaymentTransaction result = service.create(request("VA"));
@@ -217,8 +229,8 @@ class PaymentServiceTests {
 
     @Test
     void usesDefaultMessageWhenBillerDeclinesWithoutUsefulMessage() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse(null, "FAILED", "  "));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenReturn(new BillerPaymentResponse(null, "FAILED", "  "));
 
         PaymentTransaction result = service.create(request("VA"));
 
@@ -228,8 +240,8 @@ class PaymentServiceTests {
 
     @Test
     void failsWhenBillerReturnsNull() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenReturn(null);
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenReturn(null);
 
         PaymentTransaction result = service.create(request("VA"));
 
@@ -241,8 +253,8 @@ class PaymentServiceTests {
 
     @Test
     void failsWhenBillerReportsSuccessWithoutReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse(null, "SUCCESS", null));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenReturn(new BillerPaymentResponse(null, "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
@@ -253,8 +265,8 @@ class PaymentServiceTests {
 
     @Test
     void failsWhenBillerReturnsBlankReference() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenReturn(new BillerPaymentResponse("", "SUCCESS", null));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenReturn(new BillerPaymentResponse("", "SUCCESS", null));
 
         PaymentTransaction result = service.create(request("VA"));
 
@@ -265,8 +277,8 @@ class PaymentServiceTests {
 
     @Test
     void failsWhenBillerCallThrowsFeignException() {
-        when(coreBankingClient.debit(any())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
-        when(billerClient.pay(any())).thenThrow(org.mockito.Mockito.mock(FeignException.class));
+        when(coreBankingClient.debit(any(), anyString())).thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString())).thenThrow(org.mockito.Mockito.mock(FeignException.class));
 
         PaymentTransaction result = service.create(request("VA"));
 
@@ -283,8 +295,8 @@ class PaymentServiceTests {
         assertThrows(DuplicateOrderException.class, () -> service.create(request("VA")));
 
         verify(repository, never()).save(any());
-        verify(coreBankingClient, never()).debit(any());
-        verify(billerClient, never()).pay(any());
+        verify(coreBankingClient, never()).debit(any(), anyString());
+        verify(billerClient, never()).pay(any(), anyString());
         verify(eventPublisher, never()).publish(any());
     }
 

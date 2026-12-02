@@ -61,6 +61,7 @@ sequenceDiagram
 - `payment/repository`: Spring Data JPA persistence.
 - `payment/entity` and `payment/model`: transaction entity and enums.
 - `integration/corebank` and `integration/biller`: OpenFeign clients and downstream DTOs.
+- `integration`: bounded retries and circuit breakers for downstream HTTP calls.
 - `security`: stateless OAuth2 Resource Server JWT validation.
 - `common/exception`: consistent API error response handling.
 
@@ -215,7 +216,7 @@ Configure `CORE_BANKING_BASE_URL` to a service implementing:
 POST /api/corebank/debit
 ```
 
-Request: `{"account":"1234567890","amount":250000.00}`
+Request: `{"account":"1234567890","amount":250000.00}` with an `Idempotency-Key` header containing the gateway transaction UUID. The downstream must deduplicate requests by this key for safe retries.
 
 Expected success response: `{"corebankReference":"CB123456789","status":"SUCCESS"}`
 
@@ -227,7 +228,7 @@ Configure `BILLER_BASE_URL` to a service implementing:
 POST /api/biller/pay
 ```
 
-Request: `{"orderId":"INV-12345","amount":250000.00,"paymentMethod":"VA"}`
+Request: `{"orderId":"INV-12345","amount":250000.00,"paymentMethod":"VA"}` with an `Idempotency-Key` header containing the gateway transaction UUID. The downstream must deduplicate requests by this key for safe retries.
 
 Expected success response: `{"billerReference":"BILLER987654321","status":"SUCCESS"}`
 
@@ -247,6 +248,6 @@ Run the full suite and enforce the JaCoCo line and branch coverage gate:
 .\mvnw.cmd verify
 ```
 
-The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The Kafka integration test exercises the authenticated payment API with H2, mocked Core Banking/Biller clients, and an embedded Kafka broker; it verifies only successful payments publish an event. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
+The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The Kafka integration test exercises the authenticated payment API with H2, mocked Core Banking/Biller clients, and an embedded Kafka broker; it verifies only successful payments publish an event. Resilience tests cover bounded retry, non-retryable client errors, and circuit opening. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
 
-Successful payment events are published to Kafka. Circuit breaker/retry are optional assessment enhancements and are not implemented yet.
+Successful payment events are published to Kafka. Core Banking and Biller calls use a 2-second connect timeout and a 5-second read timeout. They retry once (200 ms delay) after transport/timeout errors or HTTP 502, 503, and 504. Other HTTP errors, including 4xx, are not retried. A circuit opens after at least five calls when half or more fail, stays open for ten seconds, and then allows two trial calls. The same transaction UUID is sent as `Idempotency-Key` on every attempt; downstream services must honor it to prevent duplicate debits/payments when a response is lost. Circuit breaker and retry state are in memory and reset when the application restarts.
