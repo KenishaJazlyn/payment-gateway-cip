@@ -21,7 +21,8 @@ public record PaymentResponse(
         @Schema(example = "CB123456789")
         String corebankReference,
         @Schema(example = "BILLER987654321")
-        String billerReference
+        String billerReference,
+        String reversalReference
 ) {
     public static PaymentResponse from(PaymentTransaction transaction) {
         return new PaymentResponse(
@@ -30,7 +31,8 @@ public record PaymentResponse(
                 transaction.getStatus(),
                 transaction.getFailureReason(),
                 transaction.getCorebankReference(),
-                transaction.getBillerReference()
+                transaction.getBillerReference(),
+                transaction.getReversalReference()
         );
     }
 }

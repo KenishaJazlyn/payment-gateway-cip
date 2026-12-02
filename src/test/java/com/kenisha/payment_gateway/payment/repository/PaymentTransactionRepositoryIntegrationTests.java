@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,6 +62,19 @@ class PaymentTransactionRepositoryIntegrationTests {
         assertEquals(PaymentStatus.FAILED, found.getStatus());
         assertEquals("Insufficient balance", found.getFailureReason());
         assertEquals("CB-FAILED-1", found.getCorebankReference());
+    }
+
+    @Test
+    void persistsReversalPendingForReconciliation() {
+        PaymentTransaction transaction = transaction("INV-REVERSAL-PENDING-1");
+        transaction.markReversalPending("Biller failed; reversal pending");
+
+        PaymentTransaction saved = repository.saveAndFlush(transaction);
+        PaymentTransaction found = repository.findById(saved.getId()).orElseThrow();
+
+        assertEquals(PaymentStatus.REVERSAL_PENDING, found.getStatus());
+        assertEquals("Biller failed; reversal pending", found.getFailureReason());
+        assertNull(found.getReversalReference());
     }
 
     @Test

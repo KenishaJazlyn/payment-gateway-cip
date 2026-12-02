@@ -1,0 +1,15 @@
+{
+  "priority": 1,
+  "request": {
+    "method": "POST",
+    "urlPath": "/api/corebank/reversal",
+    "bodyPatterns": [
+      {"matchesJsonPath": {"expression": "$.account", "matches": "9999999999"}}
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "jsonBody": {"status": "FAILED", "message": "Reversal rejected; manual reconciliation required"}
+  }
+}

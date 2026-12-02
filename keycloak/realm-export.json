@@ -1,0 +1,29 @@
+{
+  "realm": "payment-gateway",
+  "enabled": true,
+  "displayName": "Payment Gateway Local",
+  "clients": [
+    {
+      "clientId": "payment-gateway-cli",
+      "name": "Local payment gateway test client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "attributes": {"post.logout.redirect.uris": "+"}
+    }
+  ],
+  "users": [
+    {
+      "username": "payment-tester",
+      "firstName": "Payment",
+      "lastName": "Tester",
+      "email": "payment-tester@example.local",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [{"type": "password", "value": "payment-tester-local", "temporary": false}]
+    }
+  ]
+}

@@ -11,6 +11,6 @@ class PaymentEnumTests {
         assertArrayEquals(new PaymentChannel[]{PaymentChannel.MOBILE_BANKING,
                 PaymentChannel.INTERNET_BANKING, PaymentChannel.ATM}, PaymentChannel.values());
         assertArrayEquals(new PaymentStatus[]{PaymentStatus.PENDING,
-                PaymentStatus.SUCCESS, PaymentStatus.FAILED}, PaymentStatus.values());
+                PaymentStatus.REVERSAL_PENDING, PaymentStatus.SUCCESS, PaymentStatus.FAILED}, PaymentStatus.values());
     }
 }

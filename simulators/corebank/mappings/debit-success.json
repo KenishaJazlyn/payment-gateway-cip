@@ -1,0 +1,8 @@
+{
+  "request": {"method": "POST", "urlPath": "/api/corebank/debit"},
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "jsonBody": {"corebankReference": "CB-LOCAL-123", "status": "SUCCESS"}
+  }
+}

@@ -6,6 +6,7 @@ import com.kenisha.payment_gateway.integration.biller.dto.BillerPaymentResponse;
 import com.kenisha.payment_gateway.integration.corebank.client.CoreBankingClient;
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitRequest;
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitResponse;
+import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankReversalResponse;
 import com.kenisha.payment_gateway.payment.dto.CreatePaymentRequest;
 import com.kenisha.payment_gateway.integration.DownstreamCallExecutor;
 import com.kenisha.payment_gateway.payment.entity.PaymentTransaction;
@@ -67,6 +68,8 @@ class PaymentServiceTests {
                 .thenAnswer(invocation -> ((Supplier<?>) invocation.getArgument(1)).get());
         lenient().when(repository.save(any(PaymentTransaction.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+        lenient().when(coreBankingClient.reverse(any(), anyString()))
+                .thenReturn(new CoreBankReversalResponse("REV-DEFAULT", "SUCCESS", null));
     }
 
     @Test
@@ -187,6 +190,8 @@ class PaymentServiceTests {
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
         assertEquals("Core Banking returned SUCCESS without a reference", result.getFailureReason());
+        assertEquals("REV-DEFAULT", result.getReversalReference());
+        verify(coreBankingClient).reverse(any(), anyString());
         verify(billerClient, never()).pay(any(), anyString());
     }
 
@@ -197,7 +202,8 @@ class PaymentServiceTests {
         PaymentTransaction result = service.create(request("VA"));
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
-        assertEquals("  ", result.getCorebankReference());
+        assertNull(result.getCorebankReference());
+        assertEquals("REV-DEFAULT", result.getReversalReference());
         assertEquals("Core Banking returned SUCCESS without a reference", result.getFailureReason());
         verify(billerClient, never()).pay(any(), anyString());
     }
@@ -225,6 +231,44 @@ class PaymentServiceTests {
         assertEquals("CB-1", result.getCorebankReference());
         assertEquals("BILL-DECLINED", result.getBillerReference());
         assertEquals("Biller rejected payment", result.getFailureReason());
+    }
+
+    @Test
+    void reversesDebitWhenBillerDeclines() {
+        when(coreBankingClient.debit(any(), anyString()))
+                .thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString()))
+                .thenReturn(new BillerPaymentResponse("BILL-DECLINED", "FAILED", "Biller rejected payment"));
+        when(coreBankingClient.reverse(any(), anyString()))
+                .thenReturn(new CoreBankReversalResponse("REV-1", "SUCCESS", null));
+
+        PaymentTransaction result = service.create(request("VA"));
+
+        assertEquals(PaymentStatus.FAILED, result.getStatus());
+        assertEquals("CB-1", result.getCorebankReference());
+        assertEquals("BILL-DECLINED", result.getBillerReference());
+        assertEquals("REV-1", result.getReversalReference());
+        assertEquals("Biller rejected payment", result.getFailureReason());
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(coreBankingClient).reverse(any(), key.capture());
+        assertEquals(result.getId() + "-reversal", key.getValue());
+    }
+
+    @Test
+    void leavesFailedReversalPendingForReconciliation() {
+        when(coreBankingClient.debit(any(), anyString()))
+                .thenReturn(new CoreBankDebitResponse("CB-1", "SUCCESS", null));
+        when(billerClient.pay(any(), anyString()))
+                .thenReturn(new BillerPaymentResponse(null, "FAILED", "Biller rejected payment"));
+        when(coreBankingClient.reverse(any(), anyString()))
+                .thenReturn(new CoreBankReversalResponse("REV-UNCONFIRMED", "FAILED", "Reversal rejected"));
+
+        PaymentTransaction result = service.create(request("VA"));
+
+        assertEquals(PaymentStatus.REVERSAL_PENDING, result.getStatus());
+        assertNull(result.getReversalReference());
+        assertEquals("Biller rejected payment; reversal pending: Reversal rejected", result.getFailureReason());
+        verify(eventPublisher, never()).publish(any());
     }
 
     @Test

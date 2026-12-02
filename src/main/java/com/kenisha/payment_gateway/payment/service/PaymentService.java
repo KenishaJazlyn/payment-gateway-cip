@@ -11,6 +11,8 @@ import com.kenisha.payment_gateway.payment.repository.PaymentTransactionReposito
 import com.kenisha.payment_gateway.integration.corebank.client.CoreBankingClient;
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitRequest;
 import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankDebitResponse;
+import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankReversalRequest;
+import com.kenisha.payment_gateway.integration.corebank.dto.CoreBankReversalResponse;
 import com.kenisha.payment_gateway.integration.biller.client.BillerClient;
 import com.kenisha.payment_gateway.integration.biller.dto.BillerPaymentRequest;
 import com.kenisha.payment_gateway.integration.biller.dto.BillerPaymentResponse;
@@ -79,6 +81,10 @@ public class PaymentService {
                     reason = "Core Banking did not return a response";
                 } else if ("SUCCESS".equalsIgnoreCase(debitResponse.status())) {
                     reason = "Core Banking returned SUCCESS without a reference";
+                    saved.markReversalPending(reason + "; reversal pending");
+                    log.warn("Core Banking debit succeeded without a reference for payment transaction {}",
+                            saved.getId());
+                    return reverseDebit(saved, reason);
                 } else {
                     reason = messageOrDefault(debitResponse.message(), "Insufficient balance");
                 }
@@ -115,10 +121,12 @@ public class PaymentService {
                 }
                 saved.markFailed(saved.getCorebankReference(), reference, reason);
                 log.info("Biller declined payment transaction {}", saved.getId());
+                return reverseDebit(saved, reason);
             }
         } catch (FeignException | CallNotPermittedException exception) {
-            saved.markFailed(saved.getCorebankReference(), null, "Biller service unavailable");
+            saved.markReversalPending("Biller service unavailable; debit reversal pending");
             log.warn("Biller call failed for payment transaction {}", saved.getId());
+            return reverseDebit(saved, "Biller service unavailable");
         }
 
         // Repository saves run in their own transactions; remote calls stay outside DB transactions.
@@ -131,6 +139,37 @@ public class PaymentService {
             eventPublisher.publish(saved);
         }
         return saved;
+    }
+
+    private PaymentTransaction reverseDebit(PaymentTransaction transaction, String billerFailure) {
+        // Persist a durable reconciliation marker before the reversal call. If the process
+        // stops here, operators can find and retry this transaction from the database.
+        transaction.markReversalPending(messageOrDefault(billerFailure + "; debit reversal pending",
+                "Debit reversal pending"));
+        repository.save(transaction);
+        try {
+            CoreBankReversalRequest request = new CoreBankReversalRequest(transaction.getAccount(),
+                    transaction.getAmount(), transaction.getCorebankReference());
+            CoreBankReversalResponse response = downstreamCallExecutor.execute("core-banking", () ->
+                    coreBankingClient.reverse(request, transaction.getId() + "-reversal"));
+            if (response != null && "SUCCESS".equalsIgnoreCase(response.status())
+                    && response.reversalReference() != null && !response.reversalReference().isBlank()) {
+                transaction.recordReversal(response.reversalReference(), billerFailure);
+            } else {
+                String reason = response == null ? "Core Banking did not return a reversal response"
+                        : messageOrDefault(response.message(), "Core Banking reversal failed");
+                // A reference returned alongside a FAILED response is not proof of a completed reversal.
+                transaction.recordReversal(null,
+                        messageOrDefault(billerFailure + "; reversal pending: " + reason, "Debit reversal pending"));
+                log.error("Debit reversal needs reconciliation for payment transaction {}", transaction.getId());
+            }
+        } catch (FeignException | CallNotPermittedException exception) {
+            transaction.recordReversal(null,
+                    messageOrDefault(billerFailure + "; reversal pending: Core Banking service unavailable",
+                            "Debit reversal pending"));
+            log.error("Debit reversal call failed; transaction {} needs reconciliation", transaction.getId());
+        }
+        return saveAndPublish(transaction);
     }
 
     private String toBillerPaymentMethod(String paymentMethod) {

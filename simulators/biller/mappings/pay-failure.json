@@ -1,0 +1,15 @@
+{
+  "priority": 1,
+  "request": {
+    "method": "POST",
+    "urlPath": "/api/biller/pay",
+    "bodyPatterns": [
+      {"matchesJsonPath": {"expression": "$.orderId", "matches": "FAIL-.*"}}
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "jsonBody": {"billerReference": "BILLER-DECLINED", "status": "FAILED", "message": "Biller rejected payment"}
+  }
+}

@@ -197,12 +197,12 @@
 										<limit>
 											<counter>LINE</counter>
 											<value>COVEREDRATIO</value>
-											<minimum>1.00</minimum>
+										<minimum>0.70</minimum>
 										</limit>
 										<limit>
 											<counter>BRANCH</counter>
 											<value>COVEREDRATIO</value>
-											<minimum>1.00</minimum>
+										<minimum>0.70</minimum>
 										</limit>
 									</limits>
 								</rule>

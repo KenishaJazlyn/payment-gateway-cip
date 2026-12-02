@@ -30,6 +30,7 @@ class PaymentTransactionTests {
         assertEquals(PaymentStatus.PENDING, transaction.getStatus());
         assertNull(transaction.getCorebankReference());
         assertNull(transaction.getBillerReference());
+        assertNull(transaction.getReversalReference());
         assertNull(transaction.getFailureReason());
         assertNull(transaction.getCreatedAt());
         assertNull(transaction.getUpdatedAt());
@@ -106,6 +107,14 @@ class PaymentTransactionTests {
         assertEquals("CB-3", transaction.getCorebankReference());
         assertEquals("BILL-3", transaction.getBillerReference());
         assertNull(transaction.getFailureReason());
+
+        transaction.markReversalPending("Biller unavailable; reversal pending");
+        assertEquals(PaymentStatus.REVERSAL_PENDING, transaction.getStatus());
+        transaction.recordReversal("REV-1", "Biller unavailable; debit reversed");
+        assertEquals(PaymentStatus.FAILED, transaction.getStatus());
+        assertEquals("REV-1", transaction.getReversalReference());
+        transaction.recordReversal(null, "Reversal needs reconciliation");
+        assertEquals(PaymentStatus.REVERSAL_PENDING, transaction.getStatus());
     }
 
     private PaymentTransaction transaction(String currency) {

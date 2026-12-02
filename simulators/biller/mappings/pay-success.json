@@ -1,0 +1,8 @@
+{
+  "request": {"method": "POST", "urlPath": "/api/biller/pay"},
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "jsonBody": {"billerReference": "BILLER-LOCAL-123", "status": "SUCCESS"}
+  }
+}

@@ -52,6 +52,9 @@ public class PaymentTransaction {
     @Column(name = "biller_reference", length = 100)
     private String billerReference;
 
+    @Column(name = "reversal_reference", length = 100)
+    private String reversalReference;
+
     @Column(name = "failure_reason", length = 255)
     private String failureReason;
 
@@ -106,5 +109,17 @@ public class PaymentTransaction {
 
     public void recordCorebankReference(String corebankReference) {
         this.corebankReference = corebankReference;
+    }
+
+    public void markReversalPending(String failureReason) {
+        this.status = PaymentStatus.REVERSAL_PENDING;
+        this.failureReason = failureReason;
+    }
+
+    public void recordReversal(String reversalReference, String failureReason) {
+        this.reversalReference = reversalReference;
+        this.failureReason = failureReason;
+        this.status = reversalReference == null || reversalReference.isBlank()
+                ? PaymentStatus.REVERSAL_PENDING : PaymentStatus.FAILED;
     }
 }

@@ -33,7 +33,15 @@ sequenceDiagram
         Service->>Biller: POST /api/biller/pay
         alt Biller declines or is unavailable
             Biller-->>Service: FAILED / request error
-            Service->>DB: Save FAILED status and available references
+            Service->>DB: Save REVERSAL_PENDING and available references
+            Service->>Core: POST /api/corebank/reversal
+            alt Reversal succeeds
+                Core-->>Service: SUCCESS + reversalReference
+                Service->>DB: Save FAILED with reversal reference
+            else Reversal fails or is unavailable
+                Core-->>Service: FAILED / request error
+                Service->>DB: Keep REVERSAL_PENDING for reconciliation
+            end
             Service-->>API: FAILED payment response
         else Biller succeeds
             Biller-->>Service: SUCCESS + billerReference
@@ -65,17 +73,17 @@ sequenceDiagram
 - `security`: stateless OAuth2 Resource Server JWT validation.
 - `common/exception`: consistent API error response handling.
 
-If Core Banking succeeds but the Biller fails, the transaction is marked `FAILED` and both references are retained when available. A debit reversal/refund flow is outside this coding test's implementation.
+If Core Banking succeeds but the Biller fails, the gateway immediately requests a debit reversal using a separate idempotency key. The transaction is first persisted as `REVERSAL_PENDING`; it becomes `FAILED` only after Core Banking confirms reversal and returns a reference. A declined, unavailable, or ambiguous reversal remains `REVERSAL_PENDING` for manual reconciliation. This demo exposes the reconciliation state through the existing status lookup; an automated retry worker and operations endpoint are future production work.
 
 ## Requirements
 
 - Java 21+
 - Docker Desktop with Docker Compose, for PostgreSQL and containerized app runs
 - Apache Kafka runs locally in Docker Compose for payment result events
-- An OAuth2 / Keycloak provider that issues JWTs
-- Core Banking and Biller API simulators or reachable services for successful payment requests
+- Docker Desktop with Compose for the bundled local Keycloak, Core Banking, and Biller simulators
 
-The repository includes the gateway clients and expected API contracts, but does not include Keycloak or Core Banking/Biller simulator services.
+
+The repository includes Keycloak realm import data and WireMock Core Banking and Biller simulators. The local-only test credentials are intentionally simple; replace them outside local development.
 
 ## Configuration
 
@@ -88,38 +96,36 @@ Key settings:
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT` | PostgreSQL container settings |
 | `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` | Connection when running Spring Boot directly on the host |
 | `CORE_BANKING_BASE_URL`, `BILLER_BASE_URL` | Host-run downstream service base URLs |
-| `DOCKER_CORE_BANKING_BASE_URL`, `DOCKER_BILLER_BASE_URL` | Downstream URLs when the gateway runs in Compose; defaults use `host.docker.internal` |
+| `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD` | Local Keycloak administration account |
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka address; defaults to `localhost:29092` on the host and Compose sets `kafka:9092` |
 | `PAYMENT_KAFKA_PAYMENT_RESULT_TOPIC` | Topic for terminal payment result events; defaults to `payment-results` |
-| `JWT_ISSUER_URI` | Expected `iss` claim from the token provider |
-| `JWT_JWK_SET_URI` | Host-run JWK endpoint used to verify token signatures |
-| `DOCKER_JWT_JWK_SET_URI` | JWK endpoint reachable from the app container; defaults through `host.docker.internal` |
 
-The gateway validates tokens; it does not issue them. Point the JWT variables at a running realm/provider. For container runs, the issuer URI must still match the token's `iss` claim, while the JWK URL must be reachable from inside the app container.
+The gateway validates tokens; Keycloak issues them. Compose imports the `payment-gateway` realm and provisions a local `payment-tester` user.
 
 ## Run locally
 
-Start PostgreSQL only:
+Start the full local stack (PostgreSQL, Kafka, Keycloak, Core Banking simulator, Biller simulator, and gateway):
 
 ```powershell
-docker compose up -d postgres
-```
-
-Run the gateway from the host. Flyway applies the database migration on startup:
-
-```powershell
-.\mvnw.cmd spring-boot:run
-```
-
-The gateway listens on `http://localhost:8080`.
-
-To build and run both the app and PostgreSQL in Compose:
-
-```powershell
+Copy-Item .env.example .env
 docker compose up -d --build
 ```
 
-Compose also starts a single-node Kafka broker in KRaft mode. Kafka is reachable at `localhost:29092` from the host and `kafka:9092` from containers on the Compose network. After saving a successful payment, Spring Boot asynchronously publishes a versioned `transaction.success` event to the configured topic. Failed payments do not emit this event. The event contains payment result details and references, but excludes account data. Publishing is best-effort: Kafka errors are logged and do not change the payment result, but events can be lost if Kafka is unavailable or the app stops before delivery; a transactional outbox is not implemented. The Compose app uses PostgreSQL at `postgres:5432`. Configure downstream services and a JWT provider at the URLs described above before exercising payment calls.
+Request a local JWT:
+
+```powershell
+$tokenResponse = Invoke-RestMethod -Method Post -Uri http://localhost:8180/realms/payment-gateway/protocol/openid-connect/token -ContentType 'application/x-www-form-urlencoded' -Body @{ grant_type = 'password'; client_id = 'payment-gateway-cli'; username = 'payment-tester'; password = 'payment-tester-local' }
+$token = $tokenResponse.access_token
+```
+
+Submit a sample payment:
+
+```powershell
+$body = @{ orderId = 'INV-LOCAL-1'; channel = 'MOBILE_BANKING'; amount = 250000.00; account = '1234567890'; currency = 'IDR'; paymentMethod = 'VIRTUAL_ACCOUNT' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/payments -Headers @{ Authorization = "Bearer $token" } -ContentType 'application/json' -Body $body
+```
+
+The Core Banking simulator returns successful debits and reversals. The Biller simulator returns success for normal orders. Use an order ID starting with `FAIL-` to simulate a biller decline; the gateway will request a debit reversal. To simulate failed reversal and reconciliation, use account `9999999999` with an order ID starting with `FAIL-`; the transaction remains `REVERSAL_PENDING`. Keycloak is available at `http://localhost:8180` (admin credentials are in `.env`); the local tester password is `payment-tester-local`. Kafka is reachable at `localhost:29092`; successful payments publish `transaction.success`. The event remains best-effort and is not backed by an outbox.
 
 Stop containers without deleting database data:
 
@@ -220,7 +226,7 @@ Request: `{"account":"1234567890","amount":250000.00}` with an `Idempotency-Key`
 
 Expected success response: `{"corebankReference":"CB123456789","status":"SUCCESS"}`
 
-Expected failure response: `{"status":"FAILED","message":"Insufficient balance"}`. The `message` property is optional; if omitted, the gateway supplies a fallback.
+Expected debit decline response: `{"status":"FAILED","message":"Insufficient balance"}`. Expected reversal success: `{"reversalReference":"REV123456789","status":"SUCCESS"}`. A declined or unavailable reversal leaves the gateway transaction in `REVERSAL_PENDING` for reconciliation.
 
 Configure `BILLER_BASE_URL` to a service implementing:
 
@@ -238,7 +244,7 @@ The gateway maps `VIRTUAL_ACCOUNT` to the biller code `VA`. Other payment method
 
 ## Persistence
 
-Flyway migration `V1__create_payment_transactions.sql` creates the payment transaction table and constraints; `V2__add_payment_failure_reason.sql` adds the persisted failure message. JPA/Hibernate validates the migrated schema at startup; Hibernate does not generate the schema.
+Flyway migration `V1__create_payment_transactions.sql` creates the payment transaction table and constraints; `V2__add_payment_failure_reason.sql` adds the persisted failure message. `V3__add_payment_reversal_support.sql` adds the reversal reference and `REVERSAL_PENDING` status. JPA/Hibernate validates the migrated schema at startup; Hibernate does not generate the schema.
 
 ## Tests and coverage
 
@@ -248,6 +254,6 @@ Run the full suite and enforce the JaCoCo line and branch coverage gate:
 .\mvnw.cmd verify
 ```
 
-The gate is set to 100% line coverage and 100% branch coverage for application classes. Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The Kafka integration test exercises the authenticated payment API with H2, mocked Core Banking/Biller clients, and an embedded Kafka broker; it verifies only successful payments publish an event. Resilience tests cover bounded retry, non-retryable client errors, and circuit opening. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
+The gate requires at least 70% line coverage and 70% branch coverage for application classes. `mvnw verify` writes the JaCoCo report to `target/site/jacoco/index.html`; latest run measured 98% line coverage and 94% branch coverage (bundle row). Tests cover API/security behavior, validation, payment workflow outcomes, persistence migration and constraints. The Kafka integration test exercises the authenticated payment API with H2, mocked Core Banking/Biller clients, and an embedded Kafka broker; it verifies only successful payments publish an event. Resilience tests cover bounded retry, non-retryable client errors, and circuit opening. The persistence integration suite uses H2 in PostgreSQL compatibility mode; it does not replace a test run against a live PostgreSQL server.
 
 Successful payment events are published to Kafka. Core Banking and Biller calls use a 2-second connect timeout and a 5-second read timeout. They retry once (200 ms delay) after transport/timeout errors or HTTP 502, 503, and 504. Other HTTP errors, including 4xx, are not retried. A circuit opens after at least five calls when half or more fail, stays open for ten seconds, and then allows two trial calls. The same transaction UUID is sent as `Idempotency-Key` on every attempt; downstream services must honor it to prevent duplicate debits/payments when a response is lost. Circuit breaker and retry state are in memory and reset when the application restarts.

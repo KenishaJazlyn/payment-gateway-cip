@@ -1,0 +1,8 @@
+{
+  "request": {"method": "POST", "urlPath": "/api/corebank/reversal"},
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "jsonBody": {"reversalReference": "REV-LOCAL-123", "status": "SUCCESS"}
+  }
+}
